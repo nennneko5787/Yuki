@@ -1,0 +1,32 @@
+{
+  "name": "yuki",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "indexer:setup": "cd indexer && uv sync",
+    "crawl": "cd indexer && uv run python -m indexer.crawl",
+    "retag": "cd indexer && uv run python -m indexer.retag",
+    "reembed": "cd indexer && uv run python -m indexer.reembed",
+    "worker": "cd indexer && uv run python -m indexer.worker_desktop",
+    "worker:web": "cd indexer && uv run python -m indexer.worker_app",
+    "embed:serve": "cd indexer && uv run python -m indexer.service"
+  },
+  "dependencies": {
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  },
+  "packageManager": "pnpm@12.30.1"
+}

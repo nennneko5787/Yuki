@@ -1,0 +1,37 @@
+[project]
+name = "yuki-indexer"
+version = "0.1.0"
+description = "Local crawler and embedding service for Yuki"
+requires-python = ">=3.11"
+dependencies = [
+  "torch>=2.5",
+  "sentence-transformers>=3.0",
+  "transformers>=4.52",
+  "pillow>=10",
+  "requests>=2.31",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  "onnxruntime>=1.32.0",
+  "huggingface-hub>=2.9.0",
+  "onnx>=1.24.0",
+  "pyside6-essentials>=6.12.1",
+]
+
+[project.optional-dependencies]
+build = [
+    "pyinstaller>=6.22.3",
+]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+# macOSにはPyTorch CPUインデックスにwheelが無いため、macOSだけPyPIの通常wheelを使う
+torch = [
+  { index = "pytorch-cpu", marker = "sys_platform != 'darwin'" },
+]

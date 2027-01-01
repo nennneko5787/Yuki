@@ -1,0 +1,79 @@
+name: Build Yuki Worker desktop apps
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "worker-v*"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+          - os: macos-14
+            platform: macos-arm64
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install Linux runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 libxcb-xinerama0 libdbus-1-3 libgl1
+
+      - name: Sync dependencies (with build extra)
+        run: uv sync --project indexer --extra build --python 3.12
+
+      - name: Build with PyInstaller (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cd indexer
+          uv run pyinstaller --noconfirm --clean YukiWorker.spec
+          Compress-Archive -Path dist/YukiWorker -DestinationPath ../YukiWorker-windows-x64.zip
+
+      - name: Build with PyInstaller (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cd indexer
+          uv run pyinstaller --noconfirm --clean YukiWorker.spec
+          ditto -c -k --keepParent dist/YukiWorker.app ../YukiWorker-macos-arm64.zip
+
+      - name: Build AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/build_worker_appimage.sh
+
+      - name: Upload artifact (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: YukiWorker-${{ matrix.platform }}
+          path: YukiWorker-windows-x64.zip
+
+      - name: Upload artifact (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: YukiWorker-${{ matrix.platform }}
+          path: YukiWorker-macos-arm64.zip
+
+      - name: Upload artifact (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: YukiWorker-${{ matrix.platform }}
+          path: dist-appimage/YukiWorker-x86_64.AppImage

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Yuki Worker
+Comment=Pixiv crawl and image tagging worker
+Exec=AppRun
+Icon=yuki-worker
+Categories=Utility;Graphics;
+Terminal=false
+StartupWMClass=YukiWorker

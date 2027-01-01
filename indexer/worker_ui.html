@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Yuki Worker — Pixiv クロールワーカー</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9D%84%3C/text%3E%3C/svg%3E" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070912;
+      --panel: rgba(255, 255, 255, 0.035);
+      --panel-strong: rgba(255, 255, 255, 0.055);
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #e9edf8;
+      --muted: #94a3b8;
+      --faint: #64748b;
+      --pink: #ec4899;
+      --violet: #8b5cf6;
+      --sky: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      color: var(--text);
+      font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(1000px 560px at 10% -10%, rgba(124, 58, 237, 0.22), transparent 60%),
+        radial-gradient(900px 500px at 95% 0%, rgba(236, 72, 153, 0.14), transparent 55%),
+        radial-gradient(700px 450px at 50% 110%, rgba(56, 189, 248, 0.08), transparent 60%);
+      background-attachment: fixed;
+      -webkit-font-smoothing: antialiased;
+    }
+    ::selection { background: rgba(236, 72, 153, 0.35); color: #fff; }
+    a { color: #93c5fd; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; }
+
+    header {
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      background: rgba(7, 9, 18, 0.55);
+      backdrop-filter: blur(14px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .header-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 12px;
+      display: grid; place-items: center;
+      background: linear-gradient(135deg, #38bdf8, #8b5cf6 55%, #ec4899);
+      box-shadow: 0 10px 30px -10px rgba(139, 92, 246, 0.75);
+      font-size: 20px;
+    }
+    .brand-name { font-size: 18px; font-weight: 900; letter-spacing: -0.01em; line-height: 1.1; }
+    .brand-sub { font-size: 10px; letter-spacing: 0.22em; color: var(--muted); margin-top: 3px; }
+    .pills { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11px; color: #cbd5e1;
+      padding: 6px 11px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(255, 255, 255, 0.04);
+      white-space: nowrap;
+    }
+    .pill .dot { width: 7px; height: 7px; border-radius: 999px; background: #64748b; }
+    .pill .dot.green { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, 0.8); }
+    .pill .dot.amber { background: var(--amber); }
+    .pill .dot.rose { background: var(--rose); }
+
+    main {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 26px 20px 60px;
+      display: grid;
+      gap: 18px;
+    }
+    .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+    @media (max-width: 920px) { .grid-2 { grid-template-columns: minmax(0, 1fr); } }
+
+    .card {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      border-radius: 20px;
+      padding: 20px;
+      backdrop-filter: blur(12px);
+      box-shadow: 0 18px 50px -30px rgba(0, 0, 0, 0.9);
+    }
+    .card h2 {
+      margin: 0 0 4px; font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 8px;
+    }
+    .card .lead { margin: 0 0 16px; font-size: 12px; line-height: 1.7; color: var(--muted); }
+    .section-label {
+      display: inline-flex; align-items: center; gap: 6px;
+      border-radius: 999px; padding: 4px 10px; font-size: 10px; font-weight: 700;
+      color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.3);
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), rgba(139, 92, 246, 0.16), rgba(236, 72, 153, 0.13));
+      margin-bottom: 10px;
+    }
+    .field { display: grid; gap: 6px; margin-bottom: 13px; min-width: 0; }
+    .field > label { font-size: 11px; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .field .hint { font-size: 10px; color: var(--faint); line-height: 1.6; }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      width: 100%;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(9, 13, 26, 0.82);
+      color: #f8fafc;
+      padding: 10px 12px;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: rgba(168, 85, 247, 0.7);
+      box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18);
+    }
+    input::placeholder, textarea::placeholder { color: #64748b; }
+    textarea { resize: vertical; min-height: 96px; line-height: 1.65; }
+    select option { background: #0d1324; color: #f1f5f9; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+    .row > .field { flex: 1 1 150px; }
+    .inline-check {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12px; color: #cbd5e1; cursor: pointer; user-select: none;
+      padding: 8px 10px; border: 1px solid var(--border); border-radius: 11px; background: rgba(255, 255, 255, 0.025);
+    }
+    .inline-check input { accent-color: #a855f7; width: 15px; height: 15px; }
+    .checks { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border-radius: 12px; padding: 10px 16px; font-size: 13px; font-weight: 700;
+      border: 1px solid var(--border); background: rgba(255, 255, 255, 0.06); color: #f1f5f9;
+      transition: transform 0.12s, filter 0.15s, background 0.15s, border-color 0.15s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.1); }
+    .btn:active:not(:disabled) { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.45; }
+    .btn-primary {
+      border: none;
+      background: linear-gradient(90deg, #0ea5e9, #8b5cf6 52%, #ec4899);
+      box-shadow: 0 14px 34px -16px rgba(139, 92, 246, 0.8);
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.1); background: linear-gradient(90deg, #0ea5e9, #8b5cf6 52%, #ec4899); }
+    .btn-danger { border-color: rgba(251, 113, 133, 0.35); color: #fecdd3; background: rgba(244, 63, 94, 0.1); }
+    .btn-sm { padding: 7px 11px; font-size: 11px; border-radius: 10px; }
+    .btn-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+
+    .login-status {
+      display: flex; align-items: center; gap: 8px; font-size: 12px;
+      padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border); margin-bottom: 12px;
+    }
+    .login-status .dot { width: 8px; height: 8px; border-radius: 99px; background: #64748b; flex: 0 0 auto; }
+    .login-status .dot.green { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, 0.8); }
+    .login-status .dot.amber { background: var(--amber); }
+    .login-status strong { font-size: 12px; }
+    .login-status span.msg { color: var(--muted); font-size: 11px; margin-left: auto; text-align: right; }
+    details.advanced { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin: 4px 0 14px; background: rgba(255, 255, 255, 0.02); }
+    details.advanced summary { cursor: pointer; font-size: 11px; font-weight: 700; color: var(--muted); }
+    details.advanced[open] summary { margin-bottom: 12px; }
+    .note { font-size: 10px; line-height: 1.7; color: var(--faint); margin: 10px 0 0; }
+    .warn-inline { font-size: 11px; color: #fde68a; background: rgba(251, 191, 36, 0.08); border: 1px solid rgba(251, 191, 36, 0.25); border-radius: 10px; padding: 8px 10px; margin: -2px 0 10px; display: none; }
+    .warn-inline.show { display: block; }
+
+    .job-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+    .job-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; font-weight: 800; }
+    .job-id { color: var(--faint); font-weight: 500; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+      font-size: 10px; font-weight: 800; border: 1px solid transparent; white-space: nowrap;
+    }
+    .badge.running { color: #bae6fd; background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.3); }
+    .badge.done { color: #bbf7d0; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); }
+    .badge.error { color: #fecdd3; background: rgba(244, 63, 94, 0.14); border-color: rgba(244, 63, 94, 0.35); }
+    .badge.canceled { color: #e2e8f0; background: rgba(148, 163, 184, 0.14); border-color: rgba(148, 163, 184, 0.3); }
+    .badge.idle { color: #cbd5e1; background: rgba(148, 163, 184, 0.1); border-color: rgba(148, 163, 184, 0.25); }
+    .progress-wrap { margin: 4px 0 6px; }
+    .progress-track { height: 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+    .progress-bar {
+      height: 100%; width: 0%; border-radius: 999px;
+      background: linear-gradient(90deg, #38bdf8, #8b5cf6, #ec4899);
+      transition: width 0.35s ease;
+    }
+    .progress-bar.indeterminate { width: 35% !important; animation: slide 1.3s ease-in-out infinite; }
+    @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(330%); } }
+    .progress-text { font-size: 11px; color: var(--muted); margin-top: 7px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .stats-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+    @media (max-width: 720px) { .stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    .stat { border: 1px solid var(--border); border-radius: 12px; padding: 9px 10px; background: rgba(255, 255, 255, 0.025); }
+    .stat .label { font-size: 9px; color: var(--faint); letter-spacing: 0.06em; margin-bottom: 4px; }
+    .stat .value { font-size: 18px; font-weight: 900; tabular-nums; }
+    .stat .value.green { color: #86efac; }
+    .stat .value.amber { color: #fcd34d; }
+    .stat .value.rose { color: #fda4af; }
+    .stat .value.sky { color: #7dd3fc; }
+    .log {
+      margin: 0; max-height: 230px; overflow: auto;
+      border: 1px solid var(--border); border-radius: 12px;
+      background: rgba(2, 6, 18, 0.72); padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px; line-height: 1.65; color: #cbd5e1;
+      white-space: pre-wrap; word-break: break-word;
+    }
+    .meta-line { font-size: 11px; color: var(--muted); margin-top: 10px; line-height: 1.7; word-break: break-all; }
+    .meta-line code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: #c4b5fd; background: rgba(139, 92, 246, 0.1); padding: 2px 6px; border-radius: 6px; }
+    .error-box { margin-top: 12px; border-radius: 12px; padding: 10px 12px; font-size: 12px; color: #fecdd3; background: rgba(244, 63, 94, 0.1); border: 1px solid rgba(244, 63, 94, 0.3); display: none; white-space: pre-wrap; }
+    .error-box.show { display: block; }
+
+    .table-wrap { overflow: auto; max-height: 560px; border: 1px solid var(--border); border-radius: 14px; background: rgba(3, 6, 16, 0.35); margin-top: 12px; }
+    table { width: 100%; border-collapse: collapse; min-width: 720px; }
+    thead th {
+      position: sticky; top: 0; z-index: 1;
+      background: #0c1122; color: var(--muted); font-size: 10px; font-weight: 700;
+      text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border);
+      letter-spacing: 0.04em;
+    }
+    tbody td { padding: 10px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.055); vertical-align: middle; font-size: 12px; }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(255, 255, 255, 0.022); }
+    .thumb-box {
+      width: 48px; height: 48px; border-radius: 10px; overflow: hidden;
+      background: #111827; display: grid; place-items: center; flex: 0 0 auto;
+    }
+    .thumb-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .club-title { display: flex; gap: 10px; align-items: center; min-width: 220px; }
+    .work-title { font-weight: 700; color: #f8fafc; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .work-author { font-size: 10px; color: var(--faint); margin-top: 3px; }
+    .tag-list { display: flex; flex-wrap: wrap; gap: 4px; max-width: 260px; }
+    .tag-chip { font-size: 9px; color: #cbd5e1; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.04); border-radius: 999px; padding: 1px 7px; line-height: 1.6; }
+    .tag-chip.ai { color: #fde68a; border-color: rgba(251, 191, 36, 0.25); background: rgba(251, 191, 36, 0.08); }
+    .tag-chip.r18 { color: #fecdd3; border-color: rgba(244, 63, 94, 0.35); background: rgba(244, 63, 94, 0.12); }
+    .status-cell { min-width: 130px; }
+    .status-sub { font-size: 10px; color: var(--faint); margin-top: 3px; line-height: 1.5; }
+    .badge.status-queued { color: #bae6fd; background: rgba(56, 189, 248, 0.1); border-color: rgba(56, 189, 248, 0.25); }
+    .badge.status-done { color: #bbf7d0; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); }
+    .badge.status-failed { color: #fecdd3; background: rgba(244, 63, 94, 0.14); border-color: rgba(244, 63, 94, 0.35); }
+    .badge.status-duplicate_existing { color: #cbd5e1; background: rgba(148, 163, 184, 0.12); border-color: rgba(148, 163, 184, 0.28); }
+    .empty-state { text-align: center; padding: 26px 14px; font-size: 12px; color: var(--faint); line-height: 1.8; }
+
+    .toast-area { position: fixed; right: 16px; top: 74px; z-index: 100; display: flex; flex-direction: column; gap: 8px; max-width: min(360px, calc(100vw - 32px)); pointer-events: none; }
+    .toast {
+      pointer-events: auto; font-size: 12px; line-height: 1.55; padding: 11px 14px; border-radius: 12px;
+      background: rgba(15, 23, 42, 0.96); border: 1px solid rgba(139, 92, 246, 0.4); color: #ede9fe;
+      box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.9);
+      animation: toast-in 0.2s ease-out;
+    }
+    .toast.error { border-color: rgba(251, 113, 133, 0.5); color: #ffe4e6; background: rgba(40, 10, 20, 0.96); }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+    footer { max-width: 1180px; margin: 0 auto; padding: 0 20px 28px; font-size: 10px; line-height: 1.8; color: var(--faint); }
+  </style>
+</head>
+<body>
+  <div class="toast-area" id="toast-area"></div>
+
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-icon">❄</div>
+        <div>
+          <div class="brand-name">Yuki Worker</div>
+          <div class="brand-sub">PIXIV CRAWL &amp; TAG WORKER</div>
+        </div>
+      </div>
+      <div class="pills">
+        <span class="pill"><span class="dot" id="dot-db"></span><span id="pill-db">DB 読み込み中…</span></span>
+        <span class="pill"><span class="dot" id="dot-tagged"></span><span id="pill-tagged">タグ済 —</span></span>
+        <span class="pill"><span class="dot" id="dot-login"></span><span id="pill-login">Pixiv 未確認</span></span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="grid-2">
+      <!-- Pixiv login -->
+      <section class="card">
+        <span class="section-label">PIXIV LOGIN（任意）</span>
+        <h2>人気順検索を使うためのログイン</h2>
+        <p class="lead">
+          パスワードは保存しません。ブラウザでログイン済みの Pixiv の <code>PHPSESSID</code> クッキーを設定すると、
+          「人気順（popular_d）」での検索が使えます。クッキーはこのPC内の設定ファイルにのみ保存され、中央サーバーには送信されません。
+        </p>
+        <div class="login-status">
+          <span class="dot" id="login-dot"></span>
+          <strong id="login-status-title">未設定</strong>
+          <span class="msg" id="login-status-message">クッキー未設定</span>
+        </div>
+        <div class="field">
+          <label for="cookie-input">PHPSESSID クッキー</label>
+          <input id="cookie-input" type="password" placeholder="PHPSESSID=xxxxxxxx または xxxxxxxx" autocomplete="off" />
+          <span class="hint">取得方法: Pixivにログインした状態で DevTools → Application → Cookies → https://www.pixiv.net → PHPSESSID の値をコピー</span>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary btn-sm" id="btn-login-save" type="button">保存してログイン確認</button>
+          <button class="btn btn-sm" id="btn-login-check" type="button">ログイン確認</button>
+          <button class="btn btn-sm" id="btn-logout" type="button">クッキーを削除</button>
+        </div>
+        <p class="note">※ 自分のアカウントで通常のWeb閲覧と同じように検索するためのものです。利用規約の範囲内で、リクエスト間隔を空けて利用してください。</p>
+      </section>
+
+      <!-- Search settings -->
+      <section class="card">
+        <span class="section-label">CRAWL SETTINGS</span>
+        <h2>検索ワードと取得条件</h2>
+        <p class="lead">1行に1つの検索ワード（Pixivタグ）を入力します。安全設定は既定で全年齢のみ（safe）です。</p>
+
+        <div class="field">
+          <label for="targets-input">検索ワード <span style="color:#64748b;font-weight:400">（1行1ワード・最大30）</span></label>
+          <textarea id="targets-input" placeholder="猫耳&#10;夕暮れ&#10;銀髪"></textarea>
+          <div class="btn-row" style="margin-top:2px">
+            <button class="btn btn-sm" id="btn-fill-sample" type="button">サンプルを入力</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="order-select">検索順</label>
+            <select id="order-select">
+              <option value="date_d">新着順（date_d）</option>
+              <option value="popular_d">人気順（popular_d・要ログイン）</option>
+            </select>
+          </div>
+          <div class="field" style="flex:0 1 110px">
+            <label for="pages-input">ページ数</label>
+            <input id="pages-input" type="number" min="1" max="10" step="1" value="1" />
+          </div>
+          <div class="field" style="flex:0 1 150px">
+            <label for="max-new-input">1ワードの上限</label>
+            <input id="max-new-input" type="number" min="0" max="2000" step="1" value="0" />
+            <span class="hint">0 = 無制限（新規のみ処理）</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="mode-select">安全設定</label>
+          <select id="mode-select">
+            <option value="safe">全年齢のみ（safe・既定）</option>
+            <option value="all">R-18を含む（all・要ログイン）</option>
+            <option value="r18">R-18のみ（r18・要ログイン）</option>
+          </select>
+          <span class="hint">R-18作品を含む取得は18歳以上・自己責任で利用してください。Pixivログインが必要で、検索サイト側では既定でR-18を除外します。</span>
+        </div>
+        <div class="field">
+          <label for="model-select">埋め込みモデル（スコア倍率）</label>
+          <select id="model-select"></select>
+          <span class="hint" id="model-hint">モデル情報を取得中…</span>
+        </div>
+        <div class="warn-inline" id="popular-hint">人気順検索を使うには、上のログイン設定で有効なPHPSESSIDを保存してください。</div>
+
+        <div class="checks">
+          <label class="inline-check"><input type="checkbox" id="export-jsonl" checked /> JSONLを書き出す</label>
+          <label class="inline-check"><input type="checkbox" id="send-server" /> サーバーへ送信する</label>
+        </div>
+
+        <div class="row">
+          <div class="field" style="flex:2 1 220px">
+            <label for="server-url-input">送信先サーバーURL（任意）</label>
+            <input id="server-url-input" type="text" placeholder="http://localhost:3000" autocomplete="off" />
+          </div>
+          <div class="field" style="flex:2 1 220px">
+            <label for="server-token-input">サーバー認証トークン（WORKER_TOKEN）</label>
+            <input id="server-token-input" type="password" placeholder="保存済みの場合は変更時のみ入力" autocomplete="off" />
+          </div>
+        </div>
+
+        <details class="advanced">
+          <summary>詳細設定（DBパス・出力先・タグしきい値）</summary>
+          <div class="field">
+            <label for="db-path-input">ローカルSQLite DB パス</label>
+            <input id="db-path-input" type="text" placeholder="既定: プロジェクトの data/yuki.db" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="export-dir-input">JSONL出力先ディレクトリ</label>
+            <input id="export-dir-input" type="text" placeholder="既定: プロジェクトの data/exports" autocomplete="off" />
+          </div>
+          <div class="field" style="max-width:200px">
+            <label for="threshold-input">WD Tagger しきい値</label>
+            <input id="threshold-input" type="number" min="0.05" max="0.95" step="0.01" value="0.35" />
+          </div>
+          <button class="btn btn-sm" id="btn-save-config" type="button">設定を保存</button>
+        </details>
+
+        <div class="btn-row">
+          <button class="btn btn-primary" id="btn-start" type="button">クロール開始</button>
+          <button class="btn" id="btn-dry-run" type="button">重複チェックのみ</button>
+        </div>
+        <p class="note">クロール実行時: 検索結果の取得 → 重複チェック（ローカルDB・同一実行内） → サムネイル取得 → CLIP画像埋め込み＋WD Tagger元タグ推定 → SQLite保存 → 任意でJSONL書き出し／サーバー送信。画像ファイルは保存しません。</p>
+      </section>
+    </div>
+
+    <!-- Job progress -->
+    <section class="card" id="job-card">
+      <div class="job-head">
+        <div class="job-title">
+          <span>実行状況</span>
+          <span class="badge idle" id="job-status-badge">待機中</span>
+          <span class="job-id" id="job-id"></span>
+        </div>
+        <button class="btn btn-danger btn-sm" id="btn-cancel-job" type="button" style="display:none">キャンセル</button>
+      </div>
+
+      <div id="job-empty" class="empty-state">まだジョブは実行されていません。検索ワードを入力して「重複チェックのみ」または「クロール開始」を押してください。</div>
+
+      <div id="job-panel" style="display:none">
+        <div class="progress-wrap">
+          <div class="progress-track"><div class="progress-bar" id="job-progress-bar"></div></div>
+          <div class="progress-text">
+            <span id="job-progress-text">待機中</span>
+            <span id="job-progress-detail"></span>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat"><div class="label">検索候補</div><div class="value" id="stat-candidates">0</div></div>
+          <div class="stat"><div class="label">新規候補</div><div class="value sky" id="stat-new">0</div></div>
+          <div class="stat"><div class="label">処理済み</div><div class="value green" id="stat-processed">0</div></div>
+          <div class="stat"><div class="label">重複（DB内）</div><div class="value amber" id="stat-dup-db">0</div></div>
+          <div class="stat"><div class="label">重複（検索内）</div><div class="value amber" id="stat-dup-run">0</div></div>
+          <div class="stat"><div class="label">失敗</div><div class="value rose" id="stat-failed">0</div></div>
+        </div>
+
+        <div class="error-box" id="job-error"></div>
+        <div class="meta-line" id="job-export-line" style="display:none"></div>
+        <div class="meta-line" id="job-server-line" style="display:none"></div>
+
+        <pre class="log" id="job-log">ログはここに表示されます。</pre>
+      </div>
+    </section>
+
+    <!-- Results -->
+    <section class="card">
+      <div class="job-head" style="margin-bottom:4px">
+        <div class="job-title">
+          <span>取得結果</span>
+          <span class="badge idle" id="results-count-badge">0件</span>
+        </div>
+        <span style="font-size:11px;color:#64748b" id="results-note"></span>
+      </div>
+      <p class="lead" style="margin-bottom:0">重複チェックのみの場合は候補と重複状況、クロール実行時は処理結果を表示します（最大300件表示）。</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:64px">画像</th>
+              <th>作品</th>
+              <th>タグ</th>
+              <th style="width:170px">状態</th>
+            </tr>
+          </thead>
+          <tbody id="results-body"></tbody>
+        </table>
+        <div class="empty-state" id="results-empty">まだ結果はありません。</div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    画像の著作権は各投稿者に帰属します。Pixivの利用規約に従い、負荷をかけすぎない範囲で利用してください。
+    ローカルSQLiteと設定ファイル（<span id="footer-config">~/.config/yuki/worker.json</span>）はこのPC内に保存されます。
+  </footer>
+
+  <script>
+  (() => {
+    "use strict";
+
+    const $ = (id) => document.getElementById(id);
+    const state = {
+      status: null,
+      job: null,
+      jobRenderedId: null,
+      pollTimer: null,
+      rowEls: new Map(),
+      formInitialized: false,
+    };
+
+    function escapeText(value) {
+      return String(value ?? "");
+    }
+
+    function toast(message, isError = false) {
+      const area = $("toast-area");
+      const el = document.createElement("div");
+      el.className = "toast" + (isError ? " error" : "");
+      el.textContent = message;
+      area.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = "0";
+        el.style.transition = "opacity 0.25s";
+        setTimeout(() => el.remove(), 300);
+      }, isError ? 5200 : 3200);
+    }
+
+    async function api(path, options = {}) {
+      const init = {
+        cache: "no-store",
+        ...options,
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      };
+      const res = await fetch(path, init);
+      let data = null;
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) {
+        let message = data && (data.detail || data.error);
+        if (typeof message !== "string") message = message ? JSON.stringify(message) : `HTTP ${res.status}`;
+        throw new Error(message);
+      }
+      return data;
+    }
+
+    function dotClass(element, type) {
+      element.className = "dot" + (type ? " " + type : "");
+    }
+
+    function renderStatus() {
+      const s = state.status;
+      if (!s) return;
+      $("pill-db").textContent = `${s.stats.works.toLocaleString("ja-JP")}作品`;
+      $("pill-tagged").textContent = `タグ済 ${s.stats.tagged.toLocaleString("ja-JP")}`;
+      dotClass($("dot-db"), s.stats.works > 0 ? "green" : "amber");
+      dotClass($("dot-tagged"), s.stats.tagged > 0 ? "green" : "amber");
+
+      const login = s.login || {};
+      let loginType = "";
+      let loginText = "Pixiv 未設定";
+      let title = "未設定";
+      let message = "クッキー未設定";
+      if (s.hasCookie) {
+        if (!login.checked) {
+          loginType = "amber"; loginText = "Pixiv 未確認"; title = "クッキー保存済み（未確認）"; message = "「ログイン確認」を押してください";
+        } else if (login.logged_in) {
+          loginType = "green"; loginText = "Pixiv ログイン中"; title = "ログイン中"; message = login.message || "人気順検索が使えます";
+        } else {
+          loginType = "amber"; loginText = "Pixiv 未ログイン"; title = "ログイン未確認"; message = login.message || "クッキーを確認してください";
+        }
+      }
+      $("pill-login").textContent = loginText;
+      dotClass($("dot-login"), loginType);
+      dotClass($("login-dot"), loginType);
+      $("login-status-title").textContent = title;
+      $("login-status-message").textContent = message;
+
+      if (!state.formInitialized) {
+        state.formInitialized = true;
+        if (s.serverUrl) $("server-url-input").value = s.serverUrl;
+        if (s.dbPathOverride) $("db-path-input").value = s.dbPathOverride;
+        if (s.exportDirOverride) $("export-dir-input").value = s.exportDirOverride;
+        if (typeof s.tagThreshold === "number") $("threshold-input").value = String(s.tagThreshold);
+        $("db-path-input").placeholder = `既定: ${s.dbPath}`;
+        $("export-dir-input").placeholder = `既定: ${s.exportDir}`;
+        const modelSelect = $("model-select");
+        const profiles = Array.isArray(s.modelProfiles) ? s.modelProfiles : [];
+        modelSelect.innerHTML = "";
+        for (const profile of profiles) {
+          const option = document.createElement("option");
+          option.value = profile.id;
+          option.textContent = `${profile.label} ×${Number(profile.scoreMultiplier).toFixed(2)}`;
+          modelSelect.appendChild(option);
+        }
+        if (s.modelProfile && profiles.some((p) => p.id === s.modelProfile)) {
+          modelSelect.value = s.modelProfile;
+        }
+      }
+      $("server-token-input").placeholder = s.hasServerToken
+        ? "保存済み（変更する場合のみ入力）"
+        : "サーバーで設定した WORKER_TOKEN";
+      updatePopularHint();
+      updateModelHint();
+    }
+
+    function updateModelHint() {
+      const modelId = $("model-select").value;
+      const profiles = (state.status && state.status.modelProfiles) || [];
+      const profile = profiles.find((item) => item.id === modelId);
+      $("model-hint").textContent = profile
+        ? `${profile.id}（${profile.dimension}次元・スコア倍率 ×${Number(profile.scoreMultiplier).toFixed(2)}・${profile.recommended === "cpu" ? "CPU向け" : "GPU推奨"}）: ${profile.description} 検索側（pnpm embed:serve）でも同じモデルを読み込める必要があります。`
+        : "";
+    }
+
+    function updatePopularHint() {
+      const isPopular = $("order-select").value === "popular_d";
+      const loggedIn = Boolean(state.status && state.status.login && state.status.login.logged_in);
+      $("popular-hint").classList.toggle("show", isPopular && !loggedIn);
+    }
+
+    async function loadStatus() {
+      try {
+        state.status = await api("/api/status");
+        renderStatus();
+      } catch (err) {
+        toast("状態の取得に失敗しました: " + err.message, true);
+      }
+    }
+
+    function stageLabel(stage) {
+      return ({
+        search: "検索中",
+        model: "モデル読み込み中",
+        process: "画像取得・処理中",
+        embed: "CLIP埋め込み計算中",
+        tag: "タグ推定中",
+        send: "サーバー送信中",
+      })[stage] || stage || "処理中";
+    }
+
+    function statusBadge(status) {
+      const map = {
+        running: ["実行中", "running"],
+        done: ["完了", "done"],
+        error: ["エラー", "error"],
+        canceled: ["キャンセル", "canceled"],
+      };
+      return map[status] || ["待機中", "idle"];
+    }
+
+    function rowStatusInfo(row) {
+      const map = {
+        queued: ["新規候補", "status-queued"],
+        done: ["取込済み", "status-done"],
+        failed: ["失敗", "status-failed"],
+        duplicate_existing: ["重複（DB内）", "status-duplicate_existing"],
+      };
+      return map[row.status] || [row.status || "不明", "idle"];
+    }
+
+    function clearResults() {
+      state.rowEls.clear();
+      $("results-body").textContent = "";
+      $("results-empty").style.display = "block";
+      $("results-empty").textContent = "まだ結果はありません。";
+    }
+
+    function createResultRow(row) {
+      const tr = document.createElement("tr");
+      tr.dataset.id = row.id;
+
+      const tdThumb = document.createElement("td");
+      const box = document.createElement("div");
+      box.className = "thumb-box";
+      if (row.thumbUrl) {
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.alt = "";
+        img.src = "/api/thumb?url=" + encodeURIComponent(row.thumbUrl);
+        img.addEventListener("error", () => { img.remove(); box.textContent = "—"; });
+        box.appendChild(img);
+      } else {
+        box.textContent = "—";
+      }
+      tdThumb.appendChild(box);
+
+      const tdWork = document.createElement("td");
+      const wrap = document.createElement("div");
+      wrap.className = "club-title";
+      const textBox = document.createElement("div");
+      const a = document.createElement("a");
+      a.className = "work-title";
+      a.href = row.pageUrl || "#";
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = row.title || "無題";
+      const author = document.createElement("div");
+      author.className = "work-author";
+      author.textContent = row.authorName || "作者不明";
+      textBox.appendChild(a);
+      textBox.appendChild(author);
+      wrap.appendChild(textBox);
+      tdWork.appendChild(wrap);
+
+      const tdTags = document.createElement("td");
+      const tags = document.createElement("div");
+      tags.className = "tag-list";
+      for (const tag of (row.tags || []).slice(0, 6)) {
+        const chip = document.createElement("span");
+        chip.className = "tag-chip";
+        chip.textContent = tag;
+        tags.appendChild(chip);
+      }
+      if (row.isR18) {
+        const chip = document.createElement("span");
+        chip.className = "tag-chip r18";
+        chip.textContent = "R-18";
+        tags.appendChild(chip);
+      }
+      if (row.isAiGenerated) {
+        const ai = document.createElement("span");
+        ai.className = "tag-chip ai";
+        ai.textContent = "AI";
+        tags.appendChild(ai);
+      }
+      tdTags.appendChild(tags);
+
+      const tdStatus = document.createElement("td");
+      tdStatus.className = "status-cell";
+      const badge = document.createElement("span");
+      badge.className = "badge idle";
+      const sub = document.createElement("div");
+      sub.className = "status-sub";
+      tdStatus.appendChild(badge);
+      tdStatus.appendChild(sub);
+
+      tr.appendChild(tdThumb);
+      tr.appendChild(tdWork);
+      tr.appendChild(tdTags);
+      tr.appendChild(tdStatus);
+      state.rowEls.set(row.id, { tr, badge, sub });
+      updateResultRow(row);
+      return tr;
+    }
+
+    function updateResultRow(row) {
+      const entry = state.rowEls.get(row.id);
+      if (!entry) return;
+      const [label, cls] = rowStatusInfo(row);
+      entry.badge.className = "badge " + cls;
+      entry.badge.textContent = label;
+      let sub = row.message || "";
+      if (row.status === "done" && typeof row.autoTagCount === "number") {
+        sub = row.message || `属性タグ ${row.autoTagCount}件`;
+      }
+      entry.sub.textContent = sub;
+    }
+
+    function renderPreviews(previews) {
+      const body = $("results-body");
+      let added = 0;
+      for (const row of previews) {
+        if (state.rowEls.has(row.id)) {
+          updateResultRow(row);
+        } else {
+          body.appendChild(createResultRow(row));
+          added += 1;
+        }
+      }
+      const hasRows = state.rowEls.size > 0;
+      $("results-empty").style.display = hasRows ? "none" : "block";
+      if (!hasRows && previews.length === 0) {
+        $("results-empty").textContent = "条件に合う作品はまだありません。";
+      }
+      $("results-count-badge").textContent = `${previews.length}件`;
+      $("results-count-badge").className = "badge " + (previews.length > 0 ? "running" : "idle");
+      return added;
+    }
+
+    function renderJob() {
+      const job = state.job;
+      if (!job) {
+        $("job-empty").style.display = "block";
+        $("job-panel").style.display = "none";
+        $("job-status-badge").textContent = "待機中";
+        $("job-status-badge").className = "badge idle";
+        $("job-id").textContent = "";
+        $("btn-cancel-job").style.display = "none";
+        setRunningUi(false);
+        clearResults();
+        $("results-count-badge").textContent = "0件";
+        $("results-note").textContent = "";
+        return;
+      }
+
+      if (state.jobRenderedId !== job.id) {
+        state.jobRenderedId = job.id;
+        clearResults();
+      }
+
+      const running = job.status === "running";
+      $("job-empty").style.display = "none";
+      $("job-panel").style.display = "block";
+      const [label, cls] = statusBadge(job.status);
+      $("job-status-badge").textContent = label;
+      $("job-status-badge").className = "badge " + cls;
+      $("job-id").textContent = `#${job.id} · ${job.mode === "dry_run" ? "重複チェックのみ" : "クロール"} · ${job.startedAt || ""}`;
+      $("btn-cancel-job").style.display = running ? "inline-flex" : "none";
+      setRunningUi(running);
+
+      const progress = job.progress || {};
+      const bar = $("job-progress-bar");
+      const total = Number(progress.total || 0);
+      const processed = Number(progress.processed || 0);
+      let percent = 0;
+      let indeterminate = false;
+      if (running) {
+        if (total > 0) {
+          percent = Math.max(0, Math.min(100, Math.round((processed / total) * 100)));
+        } else {
+          indeterminate = true;
+        }
+      } else if (job.status === "done") {
+        percent = 100;
+      }
+      bar.classList.toggle("indeterminate", indeterminate);
+      bar.style.width = indeterminate ? "" : percent + "%";
+
+      let progressLabel = stageLabel(progress.stage);
+      if (!running) {
+        progressLabel = ({ done: "完了", error: "エラーで終了", canceled: "キャンセルしました" })[job.status] || progressLabel;
+      }
+      let progressText = progressLabel;
+      if (running) {
+        if (total > 0) progressText += ` (${processed}/${total})`;
+        else if (progress.processed) progressText += ` (${progress.processed})`;
+      }
+      $("job-progress-text").textContent = progressText;
+      $("job-progress-detail").textContent = running ? (progress.detail || "") : "";
+
+      const s = job.summary || {};
+      $("stat-candidates").textContent = String(s.candidates ?? 0);
+      $("stat-new").textContent = String(s.new ?? 0);
+      $("stat-processed").textContent = String(s.processed ?? 0);
+      $("stat-dup-db").textContent = String(s.duplicateExisting ?? 0);
+      $("stat-dup-run").textContent = String(s.duplicateRun ?? 0);
+      $("stat-failed").textContent = String(s.failed ?? 0);
+
+      const errorBox = $("job-error");
+      if (job.error) {
+        errorBox.textContent = job.error;
+        errorBox.classList.add("show");
+      } else {
+        errorBox.classList.remove("show");
+        errorBox.textContent = "";
+      }
+
+      const exportLine = $("job-export-line");
+      if (job.exportPath) {
+        exportLine.style.display = "block";
+        exportLine.textContent = "JSONL出力: ";
+        const code = document.createElement("code");
+        code.textContent = job.exportPath;
+        exportLine.appendChild(code);
+      } else {
+        exportLine.style.display = "none";
+      }
+
+      const serverLine = $("job-server-line");
+      if (job.serverResult) {
+        const r = job.serverResult;
+        serverLine.style.display = "block";
+        serverLine.textContent = `サーバー送信: 登録 ${r.inserted ?? 0} / 重複 ${r.duplicates ?? 0} / エラー ${r.errors ?? 0}`;
+      } else {
+        serverLine.style.display = "none";
+      }
+
+      const logEl = $("job-log");
+      const logs = job.logs || [];
+      const wasNearBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 60;
+      logEl.textContent = logs.length ? logs.join("\n") : "ログはまだありません。";
+      if (wasNearBottom) logEl.scrollTop = logEl.scrollHeight;
+
+      const previews = job.previews || [];
+      renderPreviews(previews);
+      $("results-note").textContent = job.mode === "dry_run"
+        ? "重複チェックのみ（処理は未実行）"
+        : (running ? "クロール実行中…" : "クロール結果");
+    }
+
+    function setRunningUi(running) {
+      $("btn-start").disabled = running;
+      $("btn-dry-run").disabled = running;
+      $("btn-cancel-job").disabled = !running;
+    }
+
+    function stopPolling() {
+      if (state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      }
+    }
+
+    function startPolling() {
+      stopPolling();
+      state.pollTimer = setInterval(refreshJob, 800);
+    }
+
+    async function refreshJob() {
+      try {
+        const data = await api("/api/jobs/current");
+        const prevStatus = state.job ? state.job.status : null;
+        state.job = data.job;
+        renderJob();
+        if (state.job && state.job.status !== "running" && prevStatus === "running") {
+          stopPolling();
+          await loadStatus();
+        }
+      } catch (err) {
+        // ポーリングの一時失敗は無視し、次回に再試行する
+      }
+    }
+
+    async function saveConfigFromForm(silent = false) {
+      const payload = {
+        db_path: $("db-path-input").value.trim(),
+        export_dir: $("export-dir-input").value.trim(),
+        server_url: $("server-url-input").value.trim(),
+        tag_threshold: Number($("threshold-input").value || 0.35),
+        model_profile: $("model-select").value || "fast",
+      };
+      const token = $("server-token-input").value.trim();
+      if (token) payload.server_token = token;
+      await api("/api/config", { method: "POST", body: JSON.stringify(payload) });
+      if (token) $("server-token-input").value = "";
+      await loadStatus();
+      if (!silent) toast("設定を保存しました");
+    }
+
+    async function startJob(dryRun) {
+      if (state.job && state.job.status === "running") return;
+      const targets = $("targets-input").value.split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith("#"));
+      if (targets.length === 0) {
+        toast("検索ワードを1つ以上入力してください", true);
+        return;
+      }
+      const order = $("order-select").value;
+      const safetyMode = $("mode-select").value;
+      const loginReady = Boolean(state.status && (state.status.hasCookie || (state.status.login && state.status.login.logged_in)));
+      if (order === "popular_d" && !loginReady) {
+        toast("人気順検索にはPixivログイン（PHPSESSID）が必要です", true);
+        return;
+      }
+      if (safetyMode !== "safe" && !loginReady) {
+        toast("R-18作品を含む検索（all / r18）にはPixivログイン（PHPSESSID）が必要です", true);
+        return;
+      }
+      if (!dryRun && $("send-server").checked) {
+        if (!$("server-url-input").value.trim() || !(state.status && state.status.hasServerToken)) {
+          toast("サーバーへ送信するには、送信先URLと認証トークンを設定してください", true);
+          return;
+        }
+      }
+      const payload = {
+        targets,
+        order,
+        mode: safetyMode,
+        modelProfile: $("model-select").value || "fast",
+        pages: Number($("pages-input").value || 1),
+        max_new: Number($("max-new-input").value || 0),
+        dry_run: Boolean(dryRun),
+        export_jsonl: dryRun ? false : $("export-jsonl").checked,
+        send_server: dryRun ? false : $("send-server").checked,
+      };
+      $("btn-start").disabled = true;
+      $("btn-dry-run").disabled = true;
+      try {
+        await saveConfigFromForm(true);
+        await api("/api/jobs/start", { method: "POST", body: JSON.stringify(payload) });
+        toast(dryRun ? "重複チェックを開始しました" : "クロールを開始しました");
+        state.job = null;
+        await refreshJob();
+        startPolling();
+      } catch (err) {
+        toast(err.message, true);
+        await loadStatus();
+        await refreshJob();
+      }
+    }
+
+    // ---- event handlers ----
+    $("btn-login-save").addEventListener("click", async () => {
+      const cookie = $("cookie-input").value.trim();
+      if (!cookie) {
+        toast("PHPSESSIDクッキーを入力してください", true);
+        return;
+      }
+      try {
+        const result = await api("/api/pixiv/login", { method: "POST", body: JSON.stringify({ cookie }) });
+        $("cookie-input").value = "";
+        toast("ログインを確認しました: " + (result.message || "ログイン中"));
+        await loadStatus();
+      } catch (err) {
+        toast(err.message, true);
+        await loadStatus();
+      }
+    });
+
+    $("btn-login-check").addEventListener("click", async () => {
+      try {
+        const result = await api("/api/pixiv/check", { method: "POST", body: "{}" });
+        toast(result.logged_in ? "ログイン中です" : "未ログイン: " + (result.message || ""), !result.logged_in);
+        await loadStatus();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $("btn-logout").addEventListener("click", async () => {
+      try {
+        await api("/api/pixiv/logout", { method: "POST", body: "{}" });
+        toast("クッキーを削除しました");
+        await loadStatus();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $("btn-fill-sample").addEventListener("click", () => {
+      const area = $("targets-input");
+      if (area.value.trim()) {
+        area.value += "\n";
+      }
+      area.value += "猫耳\n夕暮れ\n銀髪";
+    });
+
+    $("btn-save-config").addEventListener("click", async () => {
+      try {
+        await saveConfigFromForm(false);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $("btn-start").addEventListener("click", () => startJob(false));
+    $("btn-dry-run").addEventListener("click", () => startJob(true));
+
+    $("btn-cancel-job").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/jobs/cancel", { method: "POST", body: "{}" });
+        toast(res.canceled ? "キャンセルを要求しました。現在のバッチ完了後に停止します" : "実行中のジョブはありません");
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    $("order-select").addEventListener("change", updatePopularHint);
+    $("model-select").addEventListener("change", updateModelHint);
+
+    // ---- initial load ----
+    (async () => {
+      await loadStatus();
+      await refreshJob();
+      if (state.job && state.job.status === "running") {
+        startPolling();
+      }
+    })();
+  })();
+  </script>
+</body>
+</html>
