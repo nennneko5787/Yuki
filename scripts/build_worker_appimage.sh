@@ -5,10 +5,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/indexer"
 
 echo "[1/4] Sync Python environment with build extras..."
-uv sync --extra build
+uv sync --locked --extra build
 
 echo "[2/4] Build YukiWorker with PyInstaller..."
-uv run pyinstaller --noconfirm --clean YukiWorker.spec
+uv run --no-sync pyinstaller --noconfirm --clean YukiWorker.spec
 
 DIST="$ROOT/indexer/dist/YukiWorker"
 if [ ! -x "$DIST/YukiWorker" ]; then
