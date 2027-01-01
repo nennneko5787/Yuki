@@ -279,6 +279,7 @@ class WorkerWindow(QMainWindow):
         self.last_job_status: str | None = None
 
         self._build_ui()
+        backend.start_master_loop()
         self._load_config_into_form()
         self.refresh_status()
         self._poll_job()
@@ -520,13 +521,28 @@ class WorkerWindow(QMainWindow):
         server_row.setSpacing(10)
         self.server_url_input = QLineEdit()
         self.server_url_input.setPlaceholderText("http://localhost:3000")
-        server_row.addLayout(self._field_column("送信先サーバーURL（任意）", self.server_url_input), 1)
+        server_row.addLayout(
+            self._field_column("マスター／送信先サーバーURL（任意）", self.server_url_input), 1
+        )
         self.server_token_input = QLineEdit()
         self.server_token_input.setEchoMode(QLineEdit.Password)
         server_row.addLayout(
             self._field_column("サーバー認証トークン（WORKER_TOKEN）", self.server_token_input), 1
         )
         layout.addLayout(server_row)
+
+        master_row = QHBoxLayout()
+        self.master_checkbox = QCheckBox(
+            "マスターサーバーに登録してジョブを受け取る（クロール指示・検索埋め込み）"
+        )
+        master_row.addWidget(self.master_checkbox)
+        master_row.addStretch(1)
+        layout.addLayout(master_row)
+        self.master_status_label = _label("マスター登録: 無効", "", True)
+        self.master_status_label.setStyleSheet(
+            "QLabel { color:#cbd5e1; background-color:#111a2e; border:1px solid #2b3954; border-radius:8px; padding:5px 9px; font-size:10px; }"
+        )
+        layout.addWidget(self.master_status_label)
 
         action_row = QHBoxLayout()
         self.btn_advanced = QPushButton("詳細設定...")
@@ -689,6 +705,7 @@ class WorkerWindow(QMainWindow):
     def _load_config_into_form(self) -> None:
         cfg = backend.get_config_snapshot()
         self.server_url_input.setText(str(cfg.get("server_url") or ""))
+        self.master_checkbox.setChecked(bool(cfg.get("master_enabled")))
         model_id = str(cfg.get("model_profile") or "fast")
         index = self.model_combo.findData(model_id)
         if index >= 0:
@@ -733,6 +750,41 @@ class WorkerWindow(QMainWindow):
         self._update_popular_hint()
         self._update_safety_hint()
         self._update_model_hint()
+        self._update_master_status_label()
+
+    def _update_master_status_label(self) -> None:
+        if not hasattr(self, "master_status_label"):
+            return
+        cfg = backend.get_config_snapshot()
+        state = backend.get_master_state()
+        enabled = bool(cfg.get("master_enabled"))
+        has_config = bool(str(cfg.get("server_url") or "").strip()) and bool(
+            str(cfg.get("server_token") or "").strip()
+        )
+        if not enabled:
+            text = "マスター登録: 無効（チェックを入れて設定を保存すると登録します）"
+        elif not has_config:
+            text = "マスター登録: URLと認証トークンを設定して保存してください"
+        elif state.get("currentJobId"):
+            text = (
+                f"マスター登録: {state.get('workerId') or cfg.get('worker_id') or ''} / "
+                f"実行中: {state.get('currentJobType')} ({state.get('currentJobId')})"
+            )
+        elif state.get("registered") and state.get("connected"):
+            text = (
+                f"マスター登録: {state.get('workerId') or cfg.get('worker_id') or ''} / "
+                f"待機中（{state.get('lastMessage') or 'ジョブ受付中'}）"
+            )
+        elif state.get("registered"):
+            text = (
+                f"マスター登録: {state.get('workerId') or cfg.get('worker_id') or ''} / "
+                f"再接続中（{state.get('lastError') or '接続待ち'}）"
+            )
+        else:
+            text = "マスター登録: 接続待ち"
+            if state.get("lastError"):
+                text += f"（{state.get('lastError')}）"
+        self.master_status_label.setText(text)
 
     def _update_popular_hint(self) -> None:
         login = backend.get_login_state()
@@ -764,6 +816,7 @@ class WorkerWindow(QMainWindow):
             "tag_threshold": self.advanced.get("threshold", 0.35),
             "server_url": self.server_url_input.text().strip(),
             "model_profile": str(self.model_combo.currentData() or "fast"),
+            "master_enabled": bool(self.master_checkbox.isChecked()),
         }
         token = self.server_token_input.text().strip()
         if token:
@@ -930,6 +983,7 @@ class WorkerWindow(QMainWindow):
     def _poll_job(self) -> None:
         snapshot = backend.job_snapshot()
         self._apply_job(snapshot)
+        self._update_master_status_label()
         current_status = snapshot.get("status") if snapshot else None
         if self.last_job_status == "running" and current_status != "running":
             self.refresh_status()

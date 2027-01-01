@@ -22,7 +22,11 @@ Yuki/
 │  ├─ app/api/status        インデックス件数・モデル別埋め込み件数・AIエンジン稼働確認
 │  ├─ app/api/image         画像プロキシ（i.pximg.net / pbs.twimg.com のみ許可、保存なし）
 │  ├─ app/api/worker/ingest ワーカー/Colabからの取り込みAPI（Bearer認証・検証・作品×モデル単位の重複スキップ）
+│  ├─ app/api/worker/*      ワーカー登録・ハートビート・ジョブpoll/complete
+│  ├─ app/api/master/*      マスター管理（登録ワーカー一覧・クロール指示ジョブ投入・状態確認）
+│  ├─ app/master            マスターコンソール画面 (/master)
 │  ├─ lib/models.ts         埋め込みモデルプロファイル定義（Python側と同期）
+│  ├─ lib/db.ts             作品DB＋workers/worker_jobs（ジョブキュー）
 │  ├─ lib/search/query.ts   複合語を結合する簡易トークナイザ
 │  ├─ lib/search/expansions.ts 類義語・日本語タグ・Danbooruタグへの展開辞書
 │  ├─ lib/search/score.ts   モデル別コサイン類似度×倍率＋タグ/画像タグボーナス
@@ -214,7 +218,9 @@ cron を使う場合は例えば：
 | `YUKI_TEXT_MODEL` | `clip-ViT-B-32-multilingual-v1` | `fast` プロファイルのテキスト側モデル名の上書き（画像側と同じCLIP空間のもの） |
 | `YUKI_SERVER_URL` | 未設定 | CLIクロールの送信先サーバーURL（`--server-url` と同じ） |
 | `YUKI_WORKER_TOKEN` / `YUKI_SERVER_TOKEN` | 未設定 | CLIクロールの送信トークン（`--server-token` と同じ。サーバー側の `WORKER_TOKEN` と同値） |
-| `WORKER_TOKEN` | 未設定（未設定時は取り込みAPIが503） | サーバー（Next.js）側で取り込みAPIを認証する共有トークン |
+| `WORKER_TOKEN` | 未設定（未設定時は取り込みAPIが503） | サーバー（Next.js）側で取り込みAPI・ワーカーAPI・マスターAPIを認証する共有トークン |
+| `YUKI_WORKER_EMBED_MODE` | `auto` | 検索文埋め込みの取得方法。`auto`=オンラインワーカー優先→ローカルfallback / `local`=ローカルのみ / `workers`=ワーカーのみ |
+| `YUKI_WORKER_EMBED_TIMEOUT_MS` | 未設定（プロファイル別: fast 2500 / balanced 8000 / quality 12000ms） | 検索文埋め込みをワーカーに依頼して待つ最大時間 |
 | `YUKI_PIXIV_COOKIE` | 未設定 | CLIクロールで `--mode all` / `r18` を使う場合のPixiv Cookie（`PHPSESSID=...`） |
 | `YUKI_WD_TAGGER_DIR` | `~/.cache/yuki/wd-vit-tagger-v3` | WD Taggerモデルの保存先 |
 | `YUKI_WD_TAGGER_MODEL` | 自動（`model-int8.onnx` 優先） | 使用するONNXファイル名 |
@@ -241,6 +247,7 @@ pnpm worker
 - **取り込み処理**: 新規候補のみサムネイル取得 → 選択プロファイルでの画像埋め込み＋WD Tagger元タグ推定 → SQLite保存（`work_embeddings` に作品×モデルで保存）。安全設定は既定で全年齢のみ（`safe`）。GUIで「R-18を含む（all）」「R-18のみ（r18）」も選択可（要Pixivログイン、18歳以上・自己責任、成果物には `is_r18` フラグを保存）。画像ファイルは保存しない
 - **JSONL書き出し**: 処理結果を `data/exports/worker_<jobid>_<日時>.jsonl` に保存（埋め込み・元タグ・メタデータ含む。`embedModel` にプロファイルID）
 - **サーバーへ送信**: 送信先URLと `WORKER_TOKEN` を設定すると、処理結果を `POST /api/worker/ingest` へ送信し、サーバー側DBへ登録。サーバー側でも `(作品ID, モデルプロファイル)` 単位で重複をスキップする
+- **マスターサーバー登録・ジョブ受付**: 「マスターサーバーに登録してジョブを受け取る」をオンにしてURL・トークンを保存すると、ワーカーがマスターに自動登録（workerId・名前・対応プロファイル・稼働状態）し、マスターのジョブキューを長押しポーリングで受け取る。クロール指示（検索ワード・ページ数・検索順・安全設定・モデルプロファイル・上限）と、検索文埋め込みジョブを実行して結果を報告する。ワーカーGUI/Webのローカル手動ジョブと、マスターからのクロール指示は同じクロール処理を使う（実行中は探索埋め込みジョブを受け付けない）
 - **キャンセル**: 実行中のジョブを次のバッチ/検索の区切りで停止
 - 進捗・ログ・統計（候補数、新規、処理済み、重複DB内、重複検索内、失敗）・結果一覧（最大300件、サムネイル付き）をQtウィジェットでリアルタイム表示
 
@@ -319,8 +326,74 @@ Colab など外部のワーカーから HTTPS 経由で送る手順は [docs/col
 
 ### ワーカーの設定ファイル
 - 既定: `~/.config/yuki/worker.json`（`YUKI_WORKER_CONFIG` で変更可、権限600）
-- 保存内容: Pixivクッキー、送信先サーバーURL・トークン、DBパス上書き、JSONL出力先、WD Taggerしきい値、埋め込みモデルプロファイル（`model_profile`）
+- 保存内容: Pixivクッキー、送信先／マスターサーバーURL・トークン、DBパス上書き、JSONL出力先、WD Taggerしきい値、埋め込みモデルプロファイル（`model_profile`）、マスター登録有効化（`master_enabled`）、安定ワーカーID（`worker_id`）、表示名（`worker_name`）
 - クッキー・サーバートークンは中央サーバーには送信されません（クッキーはPixivへの検索リクエストにのみ使用）
+
+## マスター・ワーカー分散構成
+
+マスターサーバー（Next.js）がワーカーを登録・管理し、クロール指示や検索文埋め込みをジョブとして配信します。
+ワーカー側からサーバーへ長押しポーリング（long-poll）するので、NAT内の自宅PCやGPU PCでも外から接続させずに参加できます。
+
+```
+┌────────────── マスターサーバー (Next.js + SQLite) ──────────────┐
+│  /master 管理画面・/api/master/*・/api/search                    │
+│  workers（登録ワーカー） / worker_jobs（キュー）                  │
+└───────────────▲───────────────────────────────┬────────────────┘
+      登録・heartbeat・poll・完了報告           │ クロール指示 / 検索文埋め込みジョブ
+      （すべてワーカー発のHTTP）                 ▼
+┌────────────── ワーカー (worker_desktop / worker_app) ───────────┐
+│  画像埋め込み・WD Tagger・クロール（ローカルPixivクッキー使用）    │
+│  検索文埋め込み（テキスト塔。fast/balanced/quality）              │
+│  結果は既存の POST /api/worker/ingest で作品DBへ送信              │
+└───────────────────────────────────────────────────────────────┘
+```
+
+### セットアップ
+
+1. サーバーの `.env.local` に `WORKER_TOKEN` を設定し、Next.js を再起動する
+2. ワーカーGUI（`pnpm worker`）または Web ワーカー（`pnpm worker:web`）で、
+   - 「マスター／送信先サーバーURL」に `http://localhost:3000` など
+   - 「サーバー認証トークン」に `WORKER_TOKEN`
+   - 「マスターサーバーに登録してジョブを受け取る」をオン
+   にして「設定を保存」を押す（Web版は設定保存ボタン）
+3. ブラウザで `http://localhost:3000/master` を開き、`WORKER_TOKEN` を入力して接続する
+   - 登録ワーカーの状態（online/offline）・対応ジョブ/プロファイル・最終応答が表示される
+   - 30〜45秒応答がないワーカーは offline 表示になる
+4. `/master` の「クロール指示を送る」から検索ワード・ページ数・検索順・安全設定・モデルプロファイル・1ワード上限・実行ワーカー（自動/指定）を入力して送信する
+   - ワーカーが受付次第、既存のクロール処理（重複チェック→画像埋め込み→WD Tagger→SQLite→取り込みAPIへ送信）を実行する
+   - 人気順（`popular_d`）や R-18（`all`/`r18`）は、そのワーカー自身に有効なPixivログインCookieが必要
+   - 実行結果（処理件数・サーバー登録件数など）とエラーは `/master` のジョブ一覧に表示される
+5. ジョブはSQLiteの `worker_jobs` に保存され、同じジョブは1ワーカーのみが取得（`claimed`）。ワーカーが落ちた場合、リース切れ後に最大3回まで再キューされる
+
+CLIからクロール指示を投入する例:
+
+```bash
+curl -sS -X POST http://localhost:3000/api/master/jobs \
+  -H "Authorization: Bearer $WORKER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"crawl","payload":{"targets":["猫耳","夕暮れ"],"pages":1,"mode":"safe","modelProfile":"balanced","maxNew":60,"sendServer":true}}'
+```
+
+主なAPI（すべて `Authorization: Bearer <WORKER_TOKEN>`）:
+
+| エンドポイント | 用途 |
+| --- | --- |
+| `POST /api/worker/register` | ワーカー登録・更新（workerId, name, capabilities, profiles, info） |
+| `POST /api/worker/heartbeat` | 稼働通知・利用可能ケイパビリティ更新・実行中ジョブのリース延長 |
+| `POST /api/worker/jobs/poll` | ジョブ取得（`waitSeconds` 秒までlong-poll。crawl/embed） |
+| `POST /api/worker/jobs/complete` | ジョブ結果・エラー報告 |
+| `GET /api/master/state` | 登録ワーカー、直近ジョブ、分散埋め込み設定の取得 |
+| `POST /api/master/jobs` | クロールジョブ投入（`workerId` 省略で空きワーカー自動） |
+| `POST /api/master/jobs/<id>` | 未実行（queued）ジョブのキャンセル |
+
+### 検索文埋め込みの分散
+
+- マスターの `/api/search` は、検索に必要な各プロファイルの文章埋め込みをまず **登録ワーカー** に依頼します（`worker_jobs` に `type: embed` の一時ジョブを作成し、ワーカーがテキスト塔で推論してベクトルを返す）。検索リクエスト終了時にジョブは削除されます（検索文をDBに残さない）
+- ワーカーが応答しない・タイムアウト・対応プロファイルなしの場合は、`YUKI_EMBED_URL` のローカル埋め込みサービスへフォールバックします（`YUKI_WORKER_EMBED_MODE=auto` 既定）。`local` で従来どおりローカルのみ、`workers` でワーカーのみにできます
+- ワーカーがクロールジョブ実行中は探索埋め込みを受け付けず（`capabilities` が空になる）、検索はローカルフォールバックになります。クロール完了後に復帰します
+- 同梱のワーカーは全プロファイル（`fast`/`balanced`/`quality`）対応として登録します。初回の検索でモデル読み込みが必要な場合はタイムアウトしてローカルへフォールバックし、ワーカー側でモデルが読み込まれた後の検索からワーカーが使われます
+- 検索文は登録ワーカーPCへ送られるため、信頼できるPCだけを登録してください（`WORKER_TOKEN` は共有秘密）。トークンが漏れた場合は `.env.local` を変更してサーバー・ワーカー双方を更新します
+- ワーカーが1台も登録されていない場合も、従来どおりローカル埋め込みサービスだけで検索できます
 
 ### 検索サーバーが貧弱な場合の構成
 

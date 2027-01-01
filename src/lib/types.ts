@@ -88,3 +88,53 @@ export interface SearchRequest {
   ageGroup: AgeFilter;
   page: number;
 }
+
+/** マスターサーバーに登録されたワーカー */
+export interface MasterWorkerInfo {
+  id: string;
+  name: string;
+  status: "online" | "offline";
+  capabilities: string[];
+  profiles: string[];
+  info: Record<string, unknown>;
+  lastSeenAt: string;
+  registeredAt: string;
+}
+
+export type WorkerJobType = "crawl" | "embed";
+
+export type WorkerJobStatus = "queued" | "running" | "done" | "error" | "canceled";
+
+/** マスターサーバーのワーカー向けジョブ */
+export interface MasterJobInfo {
+  id: string;
+  type: WorkerJobType;
+  status: WorkerJobStatus;
+  /** 実行を担当した（または指定された）ワーカーID */
+  workerId?: string;
+  /** 特定ワーカー宛てに指定されたID（空なら空きワーカーが実行） */
+  targetWorkerId?: string;
+  payload: Record<string, unknown>;
+  result?: unknown;
+  error?: string;
+  priority: number;
+  requestedBy?: string;
+  attempts: number;
+  createdAt: string;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface MasterEmbedConfigInfo {
+  /** auto: ワーカー優先→ローカルfallback / local: ローカルのみ / workers: ワーカーのみ */
+  mode: "auto" | "local" | "workers";
+  timeoutMs: number;
+  /** プロファイルごとにオンラインで対応可能なワーカー数 */
+  eligibleWorkers: Record<string, number>;
+}
+
+export interface MasterStateResponse {
+  workers: MasterWorkerInfo[];
+  jobs: MasterJobInfo[];
+  embed: MasterEmbedConfigInfo;
+}

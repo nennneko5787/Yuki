@@ -14,6 +14,7 @@ import copy
 import io
 import json
 import os
+import socket
 import threading
 import time
 import traceback
@@ -30,7 +31,7 @@ from PIL import Image
 
 from .crawl import PIXIV_HEADERS, PIXIV_USER_AGENT, SAFETY_MODES, fetch_pixiv_page, to_work
 from .db import connect, existing_ids, get_data_dir, get_db_path, init_db, insert_work
-from .embeddings import embed_images
+from .embeddings import embed_images, embed_texts
 from .image_tagger import WdTagger, format_auto_tags
 from .model_profiles import (
     DEFAULT_MODEL_PROFILE,
@@ -54,6 +55,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "server_token": "",
     "tag_threshold": 0.35,
     "model_profile": DEFAULT_MODEL_PROFILE,
+    "master_enabled": False,
+    "worker_id": "",
+    "worker_name": "",
 }
 ORIGINAL_ENV_DB = os.getenv("YUKI_DB_PATH")
 MAX_PREVIEWS = 300
@@ -119,6 +123,28 @@ def get_config_snapshot() -> dict[str, Any]:
         return dict(_config)
 
 
+def get_worker_id(cfg: dict[str, Any] | None = None) -> str:
+    """ワーカーをマスターサーバーに識別させる安定ID（初回に生成して設定へ保存）。"""
+    if cfg is not None:
+        existing = str(cfg.get("worker_id") or "").strip()
+        if existing:
+            return existing
+    with _config_lock:
+        existing = str(_config.get("worker_id") or "").strip()
+        if existing:
+            return existing
+        worker_id = f"yuki-{uuid.uuid4().hex[:12]}"
+        _config["worker_id"] = worker_id
+        save_config(_config)
+        return worker_id
+
+
+def get_worker_name(cfg: dict[str, Any] | None = None) -> str:
+    snapshot = cfg if cfg is not None else get_config_snapshot()
+    name = str(snapshot.get("worker_name") or "").strip()
+    return name or socket.gethostname()
+
+
 def effective_export_dir(cfg: dict[str, Any]) -> Path:
     value = str(cfg.get("export_dir") or "").strip()
     return Path(value).expanduser() if value else ROOT_DIR / "data" / "exports"
@@ -148,6 +174,14 @@ def update_config_payload(payload: dict[str, Any]) -> None:
             if resolved is None:
                 raise ValueError("埋め込みモデルの指定が不正です")
             _config["model_profile"] = resolved
+        if "master_enabled" in payload:
+            raw_master = payload.get("master_enabled")
+            if isinstance(raw_master, str):
+                _config["master_enabled"] = raw_master.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                _config["master_enabled"] = bool(raw_master)
+        if "worker_name" in payload:
+            _config["worker_name"] = str(payload.get("worker_name") or "").strip()[:120]
         save_config(_config)
         apply_db_path(_config)
 
@@ -753,6 +787,10 @@ def api_status() -> dict[str, Any]:
         "hasCookie": bool(cfg.get("pixiv_cookie")),
         "login": login,
         "running": bool(snapshot and snapshot.get("status") == "running"),
+        "masterEnabled": bool(cfg.get("master_enabled")),
+        "workerId": get_worker_id(cfg),
+        "workerName": get_worker_name(cfg),
+        "master": get_master_state(),
     }
 
 
@@ -941,7 +979,468 @@ def api_thumb(url: str) -> Response:
     )
 
 
+# ---------------------------------------------------------------------------
+# マスターサーバー登録・ジョブワーカー
+# ---------------------------------------------------------------------------
+
+_master_thread_lock = threading.Lock()
+_master_thread: threading.Thread | None = None
+_master_state_lock = threading.Lock()
+_master_state: dict[str, Any] = {
+    "started": False,
+    "enabled": False,
+    "registered": False,
+    "connected": False,
+    "serverUrl": "",
+    "workerId": "",
+    "lastError": None,
+    "lastMessage": "",
+    "lastPollAt": None,
+    "lastJobAt": None,
+    "lastJobType": None,
+    "lastJobStatus": None,
+    "lastJobError": None,
+    "currentJobId": None,
+    "currentJobType": None,
+    "jobsCompleted": 0,
+    "jobsFailed": 0,
+}
+
+
+def _master_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _master_update(**updates: Any) -> None:
+    with _master_state_lock:
+        _master_state.update(updates)
+
+
+def get_master_state() -> dict[str, Any]:
+    with _master_state_lock:
+        return dict(_master_state)
+
+
+def _master_supported_profiles() -> list[str]:
+    return [str(item["id"]) for item in profile_payload()]
+
+
+def _master_info(cfg: dict[str, Any]) -> dict[str, Any]:
+    login = get_login_state()
+    return {
+        "hostname": socket.gethostname(),
+        "version": "0.1.0",
+        "modelProfile": resolve_profile_id(str(cfg.get("model_profile") or ""))
+        or DEFAULT_MODEL_PROFILE,
+        "pixivLoggedIn": bool(login.get("logged_in")),
+        "hasCookie": bool(cfg.get("pixiv_cookie")),
+    }
+
+
+def _master_headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+
+def _master_error_text(exc: Exception) -> str:
+    if isinstance(exc, HTTPException):
+        return str(exc.detail)
+    return str(exc)
+
+
+def _master_execute_embed(payload: dict[str, Any]) -> dict[str, Any]:
+    raw_profile = (
+        payload.get("profile")
+        or payload.get("modelProfile")
+        or payload.get("model_profile")
+        or DEFAULT_MODEL_PROFILE
+    )
+    profile_id = resolve_profile_id(str(raw_profile))
+    if profile_id is None:
+        raise ValueError(f"不明な埋め込みモデルです: {raw_profile}")
+    raw_texts = payload.get("texts")
+    if isinstance(raw_texts, str):
+        raw_texts = [raw_texts]
+    if not isinstance(raw_texts, list):
+        raise ValueError("texts が文字列配列ではありません")
+    texts = [
+        str(item).strip()
+        for item in raw_texts
+        if isinstance(item, str) and str(item).strip()
+    ][:16]
+    if not texts:
+        return {
+            "profile": profile_id,
+            "dimension": get_profile(profile_id).dimension,
+            "vectors": [],
+        }
+    vectors = embed_texts(texts, profile_id)
+    dimension = (
+        int(vectors.shape[1])
+        if getattr(vectors, "shape", (0, 0))[0] > 0
+        else get_profile(profile_id).dimension
+    )
+    return {
+        "profile": profile_id,
+        "dimension": dimension,
+        "vectors": [[round(float(value), 7) for value in row] for row in vectors],
+    }
+
+
+def _master_execute_crawl(
+    *,
+    server_url: str,
+    headers: dict[str, str],
+    worker_id: str,
+    worker_profiles: list[str],
+    master_job_id: str,
+    job_payload: dict[str, Any],
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    def _int(value: Any, default: int) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    request_payload = {
+        "targets": job_payload.get("targets") or [],
+        "order": job_payload.get("order") or "date_d",
+        "mode": job_payload.get("mode") or "safe",
+        "pages": _int(job_payload.get("pages"), 1),
+        "max_new": _int(job_payload.get("maxNew", job_payload.get("max_new", 0)), 0),
+        "modelProfile": (
+            job_payload.get("modelProfile")
+            or job_payload.get("model_profile")
+            or cfg.get("model_profile")
+            or DEFAULT_MODEL_PROFILE
+        ),
+        "dry_run": bool(job_payload.get("dryRun", job_payload.get("dry_run", False))),
+        "export_jsonl": bool(
+            job_payload.get("exportJsonl", job_payload.get("export_jsonl", False))
+        ),
+        "send_server": bool(
+            job_payload.get("sendServer", job_payload.get("send_server", True))
+        ),
+    }
+    started = start_job_from_payload(request_payload)
+    local_job_id = str(started.get("jobId") or "")
+
+    while True:
+        snapshot = job_snapshot()
+        if not snapshot or snapshot.get("id") != local_job_id:
+            raise RuntimeError(f"ローカルジョブ {local_job_id} の状態を取得できませんでした")
+        status = snapshot.get("status")
+        if status != "running":
+            summary = snapshot.get("summary")
+            if status == "done":
+                return {
+                    "jobId": local_job_id,
+                    "status": status,
+                    "summary": summary,
+                    "serverResult": snapshot.get("serverResult"),
+                    "exportPath": snapshot.get("exportPath"),
+                    "logs": list(snapshot.get("logs") or [])[-12:],
+                }
+            error = snapshot.get("error") or f"ローカルジョブが {status} で終了しました"
+            raise RuntimeError(f"{error} (job {local_job_id})")
+
+        # 実行中もマスターへ生存とリース延長を通知（探索ワーカーとしては一時的に利用不可にする）
+        try:
+            heartbeat = requests.post(
+                f"{server_url}/api/worker/heartbeat",
+                headers=headers,
+                json={
+                    "workerId": worker_id,
+                    "capabilities": [],
+                    "profiles": worker_profiles,
+                    "jobId": master_job_id,
+                },
+                timeout=10,
+            )
+            if heartbeat.status_code == 401:
+                raise RuntimeError("認証に失敗しました（WORKER_TOKEN不一致）")
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
+        time.sleep(1.5)
+
+
+def _master_handle_job(
+    job: dict[str, Any],
+    cfg: dict[str, Any],
+    *,
+    server_url: str,
+    headers: dict[str, str],
+    worker_id: str,
+    worker_profiles: list[str],
+) -> None:
+    job_id = str(job.get("id") or "")
+    job_type = str(job.get("type") or "")
+    raw_payload = job.get("payload")
+    job_payload = raw_payload if isinstance(raw_payload, dict) else {}
+    _master_update(
+        currentJobId=job_id,
+        currentJobType=job_type,
+        lastJobAt=_master_now(),
+        lastJobType=job_type,
+        lastJobStatus="running",
+        lastJobError=None,
+        lastMessage=f"{job_type} ジョブ {job_id} を実行中",
+    )
+
+    result: Any = None
+    error: str | None = None
+    try:
+        if job_type == "embed":
+            result = _master_execute_embed(job_payload)
+        elif job_type == "crawl":
+            result = _master_execute_crawl(
+                server_url=server_url,
+                headers=headers,
+                worker_id=worker_id,
+                worker_profiles=worker_profiles,
+                master_job_id=job_id,
+                job_payload=job_payload,
+                cfg=cfg,
+            )
+        else:
+            raise ValueError(f"未対応のジョブ種別です: {job_type}")
+    except Exception as exc:  # noqa: BLE001
+        error = _master_error_text(exc)
+
+    completion: dict[str, Any] = {"workerId": worker_id, "jobId": job_id}
+    if error:
+        completion["error"] = error[:8000]
+    else:
+        completion["result"] = result
+    try:
+        response = requests.post(
+            f"{server_url}/api/worker/jobs/complete",
+            headers=headers,
+            json=completion,
+            timeout=20,
+        )
+        if response.status_code == 401:
+            raise RuntimeError("認証に失敗しました（WORKER_TOKEN不一致）")
+        response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        _master_update(lastError=f"完了報告に失敗しました: {exc}")
+
+    state = get_master_state()
+    if error:
+        _master_update(
+            currentJobId=None,
+            currentJobType=None,
+            lastJobStatus="error",
+            lastJobError=error,
+            jobsFailed=int(state.get("jobsFailed") or 0) + 1,
+            lastMessage=f"{job_type} ジョブ {job_id} 失敗: {error[:200]}",
+        )
+    else:
+        _master_update(
+            currentJobId=None,
+            currentJobType=None,
+            lastJobStatus="done",
+            lastJobError=None,
+            jobsCompleted=int(state.get("jobsCompleted") or 0) + 1,
+            lastMessage=f"{job_type} ジョブ {job_id} 完了",
+        )
+
+
+def _master_loop() -> None:
+    registered_key: tuple[str, str, str] | None = None
+    last_register_at = 0.0
+    worker_profiles = _master_supported_profiles()
+
+    while True:
+        cfg = get_config_snapshot()
+        server_url = str(cfg.get("server_url") or "").strip().rstrip("/")
+        token = str(cfg.get("server_token") or "").strip()
+        enabled = bool(cfg.get("master_enabled"))
+        if not enabled or not server_url or not token:
+            registered_key = None
+            reason = (
+                "マスターサーバーURLと認証トークンを設定してください"
+                if enabled and (not server_url or not token)
+                else None
+            )
+            _master_update(
+                started=True,
+                enabled=enabled,
+                registered=False,
+                connected=False,
+                serverUrl=server_url,
+                workerId=str(cfg.get("worker_id") or ""),
+                lastError=reason,
+                currentJobId=None,
+                currentJobType=None,
+            )
+            time.sleep(1.0)
+            continue
+
+        worker_id = get_worker_id(cfg)
+        headers = _master_headers(token)
+        info = _master_info(cfg)
+        key = (server_url, token, worker_id)
+        try:
+            snapshot = job_snapshot()
+            local_busy = bool(snapshot and snapshot.get("status") == "running")
+
+            if registered_key != key or time.time() - last_register_at > 30.0:
+                reg = requests.post(
+                    f"{server_url}/api/worker/register",
+                    headers=headers,
+                    json={
+                        "workerId": worker_id,
+                        "name": get_worker_name(cfg),
+                        "capabilities": ["crawl", "embed"],
+                        "profiles": worker_profiles,
+                        "info": info,
+                    },
+                    timeout=15,
+                )
+                if reg.status_code == 401:
+                    _master_update(
+                        started=True,
+                        enabled=True,
+                        registered=False,
+                        connected=False,
+                        serverUrl=server_url,
+                        workerId=worker_id,
+                        lastError="認証に失敗しました（WORKER_TOKEN不一致）",
+                    )
+                    time.sleep(5.0)
+                    continue
+                reg.raise_for_status()
+                registered_key = key
+                last_register_at = time.time()
+                _master_update(
+                    started=True,
+                    enabled=True,
+                    registered=True,
+                    connected=True,
+                    serverUrl=server_url,
+                    workerId=worker_id,
+                    lastError=None,
+                )
+
+            if local_busy:
+                # ローカルGUIジョブ実行中はマスターの重いジョブを取りに行かず生存だけ通知
+                hb_payload: dict[str, Any] = {
+                    "workerId": worker_id,
+                    "capabilities": [],
+                    "profiles": worker_profiles,
+                    "info": info,
+                }
+                hb = requests.post(
+                    f"{server_url}/api/worker/heartbeat",
+                    headers=headers,
+                    json=hb_payload,
+                    timeout=10,
+                )
+                if hb.status_code == 404:
+                    registered_key = None
+                    continue
+                if hb.status_code == 401:
+                    raise RuntimeError("認証に失敗しました（WORKER_TOKEN不一致）")
+                hb.raise_for_status()
+                _master_update(
+                    enabled=True,
+                    registered=True,
+                    connected=True,
+                    lastPollAt=_master_now(),
+                    lastError=None,
+                )
+                time.sleep(1.5)
+                continue
+
+            poll = requests.post(
+                f"{server_url}/api/worker/jobs/poll",
+                headers=headers,
+                json={
+                    "workerId": worker_id,
+                    "capabilities": ["crawl", "embed"],
+                    "profiles": worker_profiles,
+                    "info": info,
+                    "waitSeconds": 8,
+                },
+                timeout=20,
+            )
+            if poll.status_code == 404:
+                registered_key = None
+                time.sleep(0.5)
+                continue
+            if poll.status_code == 401:
+                _master_update(
+                    enabled=True,
+                    registered=True,
+                    connected=False,
+                    lastError="認証に失敗しました（WORKER_TOKEN不一致）",
+                )
+                time.sleep(5.0)
+                continue
+            poll.raise_for_status()
+            data = poll.json() if poll.content else {}
+            job = data.get("job")
+            _master_update(
+                enabled=True,
+                registered=True,
+                connected=True,
+                lastPollAt=_master_now(),
+                lastError=None,
+            )
+            if not job:
+                continue
+            snapshot = job_snapshot()
+            if snapshot and snapshot.get("status") == "running":
+                # ロングポーリング中にローカルジョブが始まった場合の競合を避ける
+                requests.post(
+                    f"{server_url}/api/worker/jobs/complete",
+                    headers=headers,
+                    json={
+                        "workerId": worker_id,
+                        "jobId": str(job.get("id") or ""),
+                        "error": "ワーカーが別のローカルジョブを実行中のため受付できませんでした",
+                    },
+                    timeout=15,
+                )
+                continue
+            _master_handle_job(
+                job,
+                cfg,
+                server_url=server_url,
+                headers=headers,
+                worker_id=worker_id,
+                worker_profiles=worker_profiles,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _master_update(
+                started=True,
+                enabled=True,
+                connected=False,
+                lastError=_master_error_text(exc),
+            )
+            time.sleep(2.0)
+
+
+def start_master_loop() -> None:
+    """マスターサーバー登録・ジョブポーリング用のバックグラウンドスレッドを開始する。"""
+    global _master_thread
+    with _master_thread_lock:
+        if _master_thread is not None and _master_thread.is_alive():
+            return
+        _master_update(started=True)
+        _master_thread = threading.Thread(
+            target=_master_loop,
+            daemon=True,
+            name="yuki-master-worker",
+        )
+        _master_thread.start()
+
+
 if __name__ == "__main__":
+    start_master_loop()
     uvicorn.run(
         app,
         host=os.getenv("YUKI_WORKER_HOST", "127.0.0.1"),

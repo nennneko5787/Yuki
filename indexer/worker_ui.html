@@ -367,11 +367,12 @@
         <div class="checks">
           <label class="inline-check"><input type="checkbox" id="export-jsonl" checked /> JSONLを書き出す</label>
           <label class="inline-check"><input type="checkbox" id="send-server" /> サーバーへ送信する</label>
+          <label class="inline-check"><input type="checkbox" id="master-enabled" /> マスターサーバーに登録してジョブを受け取る</label>
         </div>
 
         <div class="row">
           <div class="field" style="flex:2 1 220px">
-            <label for="server-url-input">送信先サーバーURL（任意）</label>
+            <label for="server-url-input">マスター／送信先サーバーURL（任意）</label>
             <input id="server-url-input" type="text" placeholder="http://localhost:3000" autocomplete="off" />
           </div>
           <div class="field" style="flex:2 1 220px">
@@ -379,6 +380,7 @@
             <input id="server-token-input" type="password" placeholder="保存済みの場合は変更時のみ入力" autocomplete="off" />
           </div>
         </div>
+        <div class="hint" id="master-hint">マスター登録: 無効</div>
 
         <details class="advanced">
           <summary>詳細設定（DBパス・出力先・タグしきい値）</summary>
@@ -562,6 +564,7 @@
         if (s.dbPathOverride) $("db-path-input").value = s.dbPathOverride;
         if (s.exportDirOverride) $("export-dir-input").value = s.exportDirOverride;
         if (typeof s.tagThreshold === "number") $("threshold-input").value = String(s.tagThreshold);
+        $("master-enabled").checked = Boolean(s.masterEnabled);
         $("db-path-input").placeholder = `既定: ${s.dbPath}`;
         $("export-dir-input").placeholder = `既定: ${s.exportDir}`;
         const modelSelect = $("model-select");
@@ -580,6 +583,23 @@
       $("server-token-input").placeholder = s.hasServerToken
         ? "保存済み（変更する場合のみ入力）"
         : "サーバーで設定した WORKER_TOKEN";
+      const masterHint = $("master-hint");
+      if (masterHint) {
+        const m = s.master || {};
+        if (!s.masterEnabled) {
+          masterHint.textContent = "マスター登録: 無効";
+        } else if (!s.hasServerToken) {
+          masterHint.textContent = "マスター登録: URLと認証トークンを設定して保存してください";
+        } else if (m.currentJobId) {
+          masterHint.textContent = `マスター登録: ${s.workerId || ""} / 実行中: ${m.currentJobType || ""} (${m.currentJobId})`;
+        } else if (m.registered && m.connected) {
+          masterHint.textContent = `マスター登録: ${m.workerId || s.workerId || ""} / 待機中（${m.lastMessage || "ジョブ受付中"}）`;
+        } else if (m.registered) {
+          masterHint.textContent = `マスター登録: ${m.workerId || s.workerId || ""} / 再接続中（${m.lastError || "接続待ち"}）`;
+        } else {
+          masterHint.textContent = "マスター登録: 接続待ち" + (m.lastError ? `（${m.lastError}）` : "");
+        }
+      }
       updatePopularHint();
       updateModelHint();
     }
@@ -909,6 +929,7 @@
         server_url: $("server-url-input").value.trim(),
         tag_threshold: Number($("threshold-input").value || 0.35),
         model_profile: $("model-select").value || "fast",
+        master_enabled: Boolean($("master-enabled").checked),
       };
       const token = $("server-token-input").value.trim();
       if (token) payload.server_token = token;
